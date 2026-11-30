@@ -393,6 +393,7 @@ spec:SRI; urlPrefix: https://w3c.github.io/webappsec-subresource-integrity
       [[#external-hash]].
 
   11. Hash-based source expressions may now match scripts based on their URL hashes.
+      Violations of blocked script requests report the URL hash which would allow them.
 
   12. Hash-based source expressions may now allow `eval()` execution based on the hash of
       the content of the eval.
@@ -807,6 +808,13 @@ spec:SRI; urlPrefix: https://w3c.github.io/webappsec-subresource-integrity
   characters of an inline script, event handler, or style that caused an violation. Violations
   which stem from an external file will not include a sample in the violation report.
 
+  Each <a>violation</a> has a <dfn for="violation" id="violation-url-hash" export>url hash</dfn>,
+  which is a string. It is the empty string unless otherwise specified.
+
+  Note: A <a>violation</a>'s <a for="violation">url hash</a> will be populated for HTTP(S)
+  requests with a [=script-like=] [=request/destination=]. Authors can use it to build a policy
+  from the violations of a report-only policy.
+
   <h4 id="create-violation-for-global" algorithm>
     Create a violation object for |global|, |policy|, and |directive|
   </h4>
@@ -868,7 +876,17 @@ spec:SRI; urlPrefix: https://w3c.github.io/webappsec-subresource-integrity
       <a for="request">current url</a>, as the latter might contain information
       about redirect targets to which the page MUST NOT be given access.
 
-  4.  Return |violation|.
+  4.  If |request|'s <a for="request">destination</a> is [=script-like=], and
+      |request|'s <a for="request">url</a>'s <a for="url">scheme</a> is an
+      <a>HTTP(S) scheme</a>, set |violation|'s <a for="violation">url hash</a>
+      to the result of executing [[#obtain-violation-url-hash]] on |request|'s
+      <a for="request">url</a>.
+
+      Note: For the same reason, the <a for="violation">url hash</a> is the hash
+      of |request|'s <a for="request">url</a>, and not of its
+      <a for="request">current url</a>.
+
+  5.  Return |violation|.
 </section>
 
 <!-- Big Text: Delivery -->
@@ -1656,6 +1674,7 @@ this algorithm returns normally if compilation is allowed, and throws a
       unsigned short statusCode;
       unsigned long? lineNumber;
       unsigned long? columnNumber;
+      DOMString urlHash;
     };
   </pre>
 
@@ -1727,6 +1746,7 @@ Content-Type: application/reports+json
         readonly    attribute unsigned short statusCode;
         readonly    attribute unsigned long  lineNumber;
         readonly    attribute unsigned long  columnNumber;
+        readonly    attribute DOMString      urlHash;
     };
 
     dictionary SecurityPolicyViolationEventInit : EventInit {
@@ -1742,6 +1762,7 @@ Content-Type: application/reports+json
         unsigned short statusCode = 0;
         unsigned long  lineNumber = 0;
         unsigned long  columnNumber = 0;
+        DOMString      urlHash = "";
     };
   </pre>
 
@@ -1812,10 +1833,13 @@ Content-Type: application/reports+json
       3.  Set |body|["`column-number`"] to |violation|'s
           <a for="violation">column number</a>.
 
-  3.  Assert: If |body|["`blocked-uri`"] is not "`inline`", then |body|["`sample`"]
+  3.  If |violation|'s <a for="violation">url hash</a> is not the empty string, set
+      |body|["`url-hash`"] to |violation|'s <a for="violation">url hash</a>.
+
+  4.  Assert: If |body|["`blocked-uri`"] is not "`inline`", then |body|["`sample`"]
       is the empty string.
 
-  4.  Return the result of <a>serialize an infra value to JSON bytes</a> given
+  5.  Return the result of <a>serialize an infra value to JSON bytes</a> given
       «[ "csp-report" → body ]».
 
   <h3 id="strip-url-for-use-in-reports" algorithm>Strip URL for use in reports</h3>
@@ -1843,6 +1867,47 @@ Content-Type: application/reports+json
   4. Set |url|’s <a for="url">password</a> to the empty string.
 
   5. Return |url|.
+
+  <h3 id="obtain-violation-url-hash" algorithm>
+    Obtain the {{SecurityPolicyViolationEvent/urlHash}} of a |url|
+  </h3>
+
+  Given a [=/URL=] |url| whose <a for="url">scheme</a> is an <a>HTTP(S) scheme</a>,
+  this algorithm returns a [=string=], to be used as the URL hash field for violation
+  reports.
+
+  1. Let |strippedURL| be the result of executing [[#strip-https-url]] on a copy of |url|.
+
+  2. Let |value| be the result of executing <a>UTF-8 encode</a> on the result of
+     executing the <a>URL serializer</a> on |strippedURL|.
+
+  3. Return the concatenation of "`url-sha256-`" and the result of <a>base64
+     encoding</a> the result of applying <a>SHA-256</a> to |value|.
+
+  Note: Enclosed in single quotes, the returned value is a
+  <a grammar>`url-hash-source`</a> expression which
+  [[#match-url-hash-to-source-list]] matches for a request whose
+  <a for="request">url</a> is |url|.
+
+  <div class="example">
+    The {{SecurityPolicyViolationEvent/urlHash}} of a script blocked when it was
+    requested from "`https://example.com/script.js#fragment`" is the hash of
+    "`https://example.com/script.js`":
+
+    <pre>
+      url-sha256-EXRatbw5eQNZwUCOApq3KI4p5S8ou8jvXBOolnXEg0k=
+    </pre>
+
+    So the following policy would allow it:
+
+    <pre>
+      <a http-header>Content-Security-Policy</a>: <a>script-src</a> 'url-sha256-EXRatbw5eQNZwUCOApq3KI4p5S8ou8jvXBOolnXEg0k='
+    </pre>
+  </div>
+
+  ISSUE(w3c/webappsec-csp#826): This algorithm will need to be updated when url
+  hashes are matched against the URL string a request was made with, rather than
+  its URL.
 
   <h3 id="report-violation" algorithm>
     Report a |violation|
@@ -1915,6 +1980,8 @@ Content-Type: application/reports+json
           :: |violation|'s <a for="violation">column number</a>
           :  {{SecurityPolicyViolationEvent/sample}}
           :: |violation|'s <a for="violation">sample</a>
+          :  {{SecurityPolicyViolationEvent/urlHash}}
+          :: |violation|'s <a for="violation">url hash</a>
           :  {{Event/bubbles}}
           :: `true`
           :  {{Event/composed}}
@@ -2038,6 +2105,9 @@ Content-Type: application/reports+json
               ::  |violation|'s <a for="violation">column number</a>, if
                   |violation|'s <a for="violation">source file</a> is not null,
                   or null otherwise.
+
+              :   {{CSPViolationReportBody/urlHash}}
+              ::  |violation|'s <a for="violation">url hash</a>.
 
           2.  Let |settings object| be |violation|'s <a for="violation">global
               object</a>'s <a>relevant settings object</a>.
