@@ -698,6 +698,7 @@ spec:SRI; urlPrefix: https://w3c.github.io/webappsec-subresource-integrity
                      / "<dfn>'wasm-unsafe-eval'</dfn>" / "<dfn>'trusted-types-eval'</dfn>"
                      / "<dfn>'report-sha256'</dfn>" / "<dfn>'report-sha384'</dfn>"
                      / "<dfn>'report-sha512'</dfn>" / "<dfn>'unsafe-webtransport-hashes'</dfn>"
+                     / "<dfn>'inline-speculation-rules'</dfn>"
 
     ISSUE: Bikeshed `unsafe-allow-redirects`.
 
@@ -2332,6 +2333,7 @@ Content-Type: application/reports+json
                                <a>script-src-elem</a> <a grammar>'self'</a>;
                                <a>script-src-attr</a> <a grammar>'self'</a>;
                                <a>speculation-rules-src</a> <a grammar>'self'</a>;
+                               <a>speculation-rules-header-src</a> <a grammar>'self'</a>;
                                <a>style-src-elem</a> <a grammar>'self'</a>;
                                <a>style-src-attr</a> <a grammar>'self'</a>;
                                <a>worker-src</a> <a grammar>'self'</a>
@@ -2361,11 +2363,16 @@ Content-Type: application/reports+json
                                <a>object-src</a> <a grammar>'self'</a>;
                                <a>script-src-elem</a> https://example.com;
                                <a>script-src-attr</a> <a grammar>'self'</a>;
-                               <a>speculation-rules-src</a> <a grammar>'self'</a>;
+                               <a>speculation-rules-src</a> https://example.com;
+                               <a>speculation-rules-header-src</a> <a grammar>'self'</a>;
                                <a>style-src-elem</a> <a grammar>'self'</a>;
                                <a>style-src-attr</a> <a grammar>'self'</a>;
                                <a>worker-src</a> <a grammar>'self'</a>
     </pre>
+
+    Note that `speculation-rules-src` also uses `https://example.com` because
+    it falls back to `script-src-elem` before `default-src`, whereas
+    `speculation-rules-header-src` falls back directly to `default-src`.
 
     Given this behavior, one good way to build a policy for a site would be to
     begin with a `default-src` of `'none'`, and to build up a policy from there
@@ -2912,7 +2919,8 @@ Content-Type: application/reports+json
       implicitly by not specifying a `script-src` (or `default-src`) directive,
       or explicitly, by specifying "`unsafe-inline`", a
       <a grammar>nonce-source</a> or a <a grammar>hash-source</a> that matches
-      the inline block.
+      the inline block, or specifying "`inline-speculation-rules`" for inline
+      speculation rules.
 
   4.  The following JavaScript execution sinks are gated on the "`unsafe-eval`" and "`trusted-types-eval`"
       source expressions:
@@ -3021,6 +3029,8 @@ Content-Type: application/reports+json
   As such, the following differences exist when comparing to `script-src`:
   * `script-src-elem` applies to inline checks whose `|type|` is "`script`" and
     "`navigation`" (and is ignored for inline checks whose `|type|` is "`script attribute`").
+    It also applies to "`script speculationrules`" when
+    <a>speculation-rules-src</a> is absent.
   * `script-src-elem`'s <a for="directive">value</a> is not used for JavaScript
     execution sink checks that are gated on the "`unsafe-eval`" check.
   * `script-src-elem` is not used as a fallback for the `worker-src` directive.
@@ -3130,8 +3140,10 @@ Content-Type: application/reports+json
   </pre>
 
   The <dfn export>speculation-rules-src</dfn> directive restricts the sources
-  from which speculation rules may be loaded, whether via
-  <{script}> elements or the `Speculation-Rules` HTTP response header.
+  from which speculation rules may be loaded via <{script}> elements,
+  both inline and using a <{script/src}> attribute. Fetches initiated by the
+  `Speculation-Rules` HTTP response header are instead controlled by
+  <a>speculation-rules-header-src</a>.
 
   If `speculation-rules-src` is not present, the user agent will fall back to
   `script-src-elem`, then `script-src`, then `default-src` when evaluating
@@ -3144,9 +3156,20 @@ Content-Type: application/reports+json
       <a http-header>Content-Security-Policy</a>: <a>speculation-rules-src</a> https://cdn.example.com/
     </pre>
 
-    Only speculation rules from `https://cdn.example.com/` will be allowed,
-    regardless of the values set in `script-src-elem`, `script-src`, or
-    `default-src`.
+    Only external script-element rules from `https://cdn.example.com/` will be
+    allowed, regardless of the values set in `script-src-elem`, `script-src`,
+    or `default-src`. Inline rules are blocked by this policy.
+
+    To also allow inline speculation rules, add
+    "<a grammar>'unsafe-inline'</a>" to the same directive:
+
+    <pre>
+      <a http-header>Content-Security-Policy</a>: <a>speculation-rules-src</a> https://cdn.example.com/ 'unsafe-inline'
+    </pre>
+
+    This allows inline speculation rules as well as external script-element
+    rules from `https://cdn.example.com/`. It does not authorize ordinary
+    JavaScript, which remains governed by the script directives.
   </div>
 
   <h5 algorithm id="speculation-rules-src-pre-request">
@@ -3155,7 +3178,8 @@ Content-Type: application/reports+json
 
   This directive's <a for="directive">pre-request check</a> is as follows:
 
-  Given a <a for="/">request</a> |request| and a <a for="/">policy</a> |policy|:
+  Given a <a for="/">request</a> |request|, a <a for="/">policy</a> |policy|,
+  and an <a>origin</a> |self-origin|:
 
   1.  Let |name| be the result of executing [[#effective-directive-for-a-request]]
       on |request|.
@@ -3163,11 +3187,8 @@ Content-Type: application/reports+json
   2.  If the result of executing [[#should-directive-execute]] on |name|,
       `speculation-rules-src` and |policy| is "`No`", return "`Allowed`".
 
-  3.  If the result of executing [[#match-request-to-source-list]] on
-      |request|, this directive's <a for="directive">value</a>, and |policy|,
-      is "`Does Not Match`", return "`Blocked`".
-
-  4.  Return "`Allowed`".
+  3.  Return the result of executing [[#script-pre-request]] on |request|,
+      this directive, |policy|, and |self-origin|.
 
   <h5 algorithm id="speculation-rules-src-post-request">
     `speculation-rules-src` Post-request check
@@ -3175,8 +3196,8 @@ Content-Type: application/reports+json
 
   This directive's <a for="directive">post-request check</a> is as follows:
 
-  Given a <a for="/">request</a> |request|, a <a>response</a> |response|, and a
-  <a for="/">policy</a> |policy|:
+  Given a <a for="/">request</a> |request|, a <a>response</a> |response|, a
+  <a for="/">policy</a> |policy|, and an <a>origin</a> |self-origin|:
 
   1.  Let |name| be the result of executing [[#effective-directive-for-a-request]]
       on |request|.
@@ -3184,11 +3205,8 @@ Content-Type: application/reports+json
   2.  If the result of executing [[#should-directive-execute]] on |name|,
       `speculation-rules-src` and |policy| is "`No`", return "`Allowed`".
 
-  3.  If the result of executing [[#match-response-to-source-list]] on
-      |response|, |request|, this directive's <a for="directive">value</a>,
-      and |policy|, is "`Does Not Match`", return "`Blocked`".
-
-  4.  Return "`Allowed`".
+  3.  Return the result of executing [[#script-post-request]] on |request|,
+      |response|, this directive, |policy|, and |self-origin|.
 
   <h5 algorithm id="speculation-rules-src-inline">
     `speculation-rules-src` Inline Check
@@ -3199,7 +3217,7 @@ Content-Type: application/reports+json
   Given an {{Element}} |element|, a string |type|, a <a for="/">policy</a>
   |policy| and a string |source|:
 
-  1.  Assert: |element| is not null.
+  1.  Assert: |element| is not null or |type| is "`navigation`".
 
   2.  Let |name| be the result of executing [[#effective-directive-for-inline-check]]
       on |type|.
@@ -3212,6 +3230,62 @@ Content-Type: application/reports+json
       and |source| is "`Does Not Match`", return "`Blocked`".
 
   5.  Return "`Allowed`".
+
+  <h4 id="directive-speculation-rules-header-src">`speculation-rules-header-src`</h4>
+
+  The syntax for the directive's name and value is described by the following ABNF:
+
+  <pre>
+    directive-name  = "speculation-rules-header-src"
+    directive-value = <a grammar>serialized-source-list</a>
+  </pre>
+
+  The <dfn export>speculation-rules-header-src</dfn> directive restricts the URLs
+  from which speculation rules may be fetched via the `Speculation-Rules` HTTP
+  response header. If this directive is absent, the user agent falls back only
+  to <a>default-src</a>.
+
+  <h5 algorithm id="speculation-rules-header-src-pre-request">
+    `speculation-rules-header-src` Pre-request check
+  </h5>
+
+  This directive's <a for="directive">pre-request check</a> is as follows:
+
+  Given a <a for="/">request</a> |request|, a <a for="/">policy</a> |policy|,
+  and an <a>origin</a> |self-origin|:
+
+  1.  Let |name| be the result of executing [[#effective-directive-for-a-request]]
+      on |request|.
+
+  2.  If the result of executing [[#should-directive-execute]] on |name|,
+      `speculation-rules-header-src` and |policy| is "`No`", return "`Allowed`".
+
+  3.  If the result of executing [[#match-request-to-source-list]] on |request|,
+      this directive's <a for="directive">value</a>, and |self-origin|,
+      is "`Does Not Match`", return "`Blocked`".
+
+  4.  Return "`Allowed`".
+
+  <h5 algorithm id="speculation-rules-header-src-post-request">
+    `speculation-rules-header-src` Post-request check
+  </h5>
+
+  This directive's <a for="directive">post-request check</a> is as follows:
+
+  Given a <a for="/">request</a> |request|, a <a>response</a> |response|, a
+  <a for="/">policy</a> |policy|, and an <a>origin</a> |self-origin|:
+
+  1.  Let |name| be the result of executing [[#effective-directive-for-a-request]]
+      on |request|.
+
+  2.  If the result of executing [[#should-directive-execute]] on |name|,
+      `speculation-rules-header-src` and |policy| is "`No`", return "`Allowed`".
+
+  3.  If the result of executing [[#match-response-to-source-list]] on |response|,
+      |request|, this directive's <a for="directive">value</a>, and |self-origin|,
+      is "`Does Not Match`", return "`Blocked`".
+
+  4.  Return "`Allowed`".
 
   <h4 id="directive-style-src">`style-src`</h4>
 
@@ -3912,7 +3986,10 @@ Content-Type: application/reports+json
   for="/">policy</a> <var ignore>policy</var>, and an <a>origin</a>
   |self-origin|:
 
-  1.  If |request|'s <a for="request">destination</a> is <a for="request/destination">script-like</a>:
+  1.  If |request|'s <a for="request">destination</a> is
+      <a for="request/destination">script-like</a>, or |request|'s
+      <a for="request">destination</a> is "`speculationrules`" and its
+      [=request/initiator=] is not "`speculation-rules-header`":
 
       1.  If the result of executing [[#match-nonce-to-source-list]] on
           |request|'s <a for="request">cryptographic nonce metadata</a> and this
@@ -3957,9 +4034,15 @@ Content-Type: application/reports+json
   or <a for="request">integrity metadata</a> matches, then the script is allowed to load
   and the check of whether |response|'s url matches the source list is skipped.
 
-  1.  If |request|'s <a for="request">destination</a> is <a for="request/destination">script-like</a>:
+  1.  If |request|'s <a for="request">destination</a> is
+      <a for="request/destination">script-like</a>, or |request|'s
+      <a for="request">destination</a> is "`speculationrules`" and its
+      [=request/initiator=] is not "`speculation-rules-header`":
 
-      1. Call [=potentially report hash=] with |response|, |request|, |directive| and |policy|.
+      1.  If |request|'s <a for="request">destination</a> is
+          <a for="request/destination">script-like</a>, call
+          [=potentially report hash=] with |response|, |request|, |directive|,
+          and |policy|.
 
       1.  If the result of executing [[#match-nonce-to-source-list]] on
           |request|'s <a for="request">cryptographic nonce metadata</a> and this
@@ -4045,6 +4128,7 @@ Content-Type: application/reports+json
         * `script-src`
         * `script-src-elem`
         * `speculation-rules-src`
+        * `speculation-rules-header-src`
         * `style-src`
         * `style-src-elem`
         * `worker-src`
@@ -4469,7 +4553,8 @@ Content-Type: application/reports+json
   A <a>source list</a>
   <dfn export for="source list" local-lt="allow all inline behavior">allows all inline behavior</dfn>
   of a given |type| if it contains the <a grammar>`keyword-source`</a>
-  expression <a grammar>`'unsafe-inline'`</a>, and does not override that
+  expression <a grammar>`'unsafe-inline'`</a>, or, for "`script speculationrules`",
+  <a grammar>`'inline-speculation-rules'`</a>, and does not override that
   expression as described in the following algorithm:
 
   Given a <a>source list</a> |list| and a string |type|, the following
@@ -4491,7 +4576,13 @@ Content-Type: application/reports+json
           Note: `'strict-dynamic'` only applies to scripts, not other resource
           types. Usage is explained in more detail in [[#strict-dynamic-usage]].
 
-      3.  If |expression| is an <a>ASCII case-insensitive</a> match for the
+      3.  If |type| is "`script speculationrules`" and |expression| is an
+          <a>ASCII case-insensitive</a> match for the
+          <a grammar>`keyword-source`</a>
+          "<a grammar>`'inline-speculation-rules'`</a>", set |allow all inline|
+          to `true`.
+
+      4.  If |expression| is an <a>ASCII case-insensitive</a> match for the
           <a grammar>`keyword-source`</a> "<a grammar>`'unsafe-inline'`</a>",
           set |allow all inline| to `true`.
 
@@ -4565,7 +4656,7 @@ Content-Type: application/reports+json
           "<a grammar>`'unsafe-hashes'`</a>",
           set |unsafe-hashes flag| to `true`. Break out of the loop.
 
-  5.  If |type| is "`script`",  "`script speculationrules`", or "`style`", or
+  5.  If |type| is "`script`", "`script speculationrules`", or "`style`", or
       |unsafe-hashes flag| is `true`:
 
       1.  Set |source| to the result of executing <a>UTF-8 encode</a>
@@ -4576,7 +4667,8 @@ Content-Type: application/reports+json
 
           1.  If |expression| is the "<a grammar>`'strict-dynamic'`</a>" <a grammar>keyword-source</a>:
 
-              1.  If |type| is "`script`", and |element| is not [=parser-inserted=], return "`Matches`".
+              1.  If |type| is "`script`" or "`script speculationrules`", and
+                  |element| is not [=parser-inserted=], return "`Matches`".
 
           1.  If |expression| matches the <a grammar>`hash-source`</a> grammar:
 
@@ -4688,6 +4780,9 @@ Content-Type: application/reports+json
 
       : "`speculationrules`"
       ::
+        1. If |request|'s [=request/initiator=] is "`speculation-rules-header`",
+           return `speculation-rules-header-src`.
+
         1. Return `speculation-rules-src`.
 
       : "`report`"
@@ -4746,6 +4841,10 @@ Content-Type: application/reports+json
       : "`speculation-rules-src`"
       ::
         1.  Return `<< "speculation-rules-src", "script-src-elem", "script-src", "default-src" >>`.
+
+      : "`speculation-rules-header-src`"
+      ::
+        1.  Return `<< "speculation-rules-header-src", "default-src" >>`.
 
       : "`script-src-elem`"
       ::
@@ -5443,6 +5542,8 @@ Content-Type: application/reports+json
   ::  This document (see [[#directive-script-src-elem]])
   :   <a>`speculation-rules-src`</a>
   ::  This document (see [[#directive-speculation-rules-src]])
+  :   <a>`speculation-rules-header-src`</a>
+  ::  This document (see [[#directive-speculation-rules-header-src]])
   :   <a>`style-src`</a>
   ::  This document (see [[#directive-style-src]])
   :   <a>`style-src-attr`</a>
