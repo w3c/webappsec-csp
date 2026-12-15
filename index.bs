@@ -153,6 +153,7 @@ spec: WebAssembly-js-api; urlPrefix: https://webassembly.github.io/spec/js-api/
     text: new WebAssembly.Module(); url: #dom-module-module
     text: WebAssembly.compile(); url: #dom-webassembly-compile
     text: WebAssembly.instantiate(); url: #dom-webassembly-instantiate
+    text: new WebAssembly.Instance(); url: #dom-instance-instance
   type: exception
     text: WebAssembly.CompileError; url: #exceptiondef-compileerror
 
@@ -1576,17 +1577,20 @@ spec:SRI; urlPrefix: https://w3c.github.io/webappsec-subresource-integrity
 
 WebAssembly defines the {{HostEnsureCanCompileWasmBytes()}} abstract operation
 which allows the host environment to block the compilation of WebAssembly
-sources into executable code. This document defines an implementation of this
+sources into executable code, and the instantiation of WebAssembly modules.
+This document defines an algorithm invoked by the host implementation of that
 abstract operation which examines the relevant <a for="global object">CSP
-list</a> to determine whether such compilation ought to be blocked.
+list</a> to determine whether such compilation or instantiation ought to be
+blocked.
 
 <h4 id="can-compile-wasm-bytes" algorithm dfn export>
-  EnsureCSPDoesNotBlockWasmByteCompilation|realm|
+  EnsureCSPDoesNotBlockWasmByteCompilation(|realm|, optional |request|)
 </h4>
 
-Given a <a>realm</a> |realm|,
-this algorithm returns normally if compilation is allowed, and throws a
-{{WebAssembly.CompileError}} if not:
+Given a <a>realm</a> |realm| and an optional <a for="/">request</a> |request|
+(default null) representing the source of a WebAssembly module fetched via
+module loading, this algorithm returns normally if compilation or
+instantiation is allowed, and throws a {{WebAssembly.CompileError}} if not:
 
 1.  Let |global| be |realm|'s [=realm/global object=].
 
@@ -1595,31 +1599,57 @@ this algorithm returns normally if compilation is allowed, and throws a
 3.  <a for=list>For each</a> |policy| of |global|'s [=global object/CSP list=]'s
     [=CSP list/policies=]:
 
-    1.  Let |source-list| be null.
+    1.  If |request| is not null, and the result of executing
+        [[#does-request-violate-policy]] on |request|, |policy|, and
+        |global|'s [=global object/CSP list=]'s [=CSP list/self-origin=] is
+        "`Does Not Violate`", then [=iteration/continue=].
 
-    2.  If |policy| contains a [=directive=] whose [=directive/name=] is "`script-src`", then
+    2.  Let |source-list| be null.
+
+    3.  If |policy| contains a [=directive=] whose [=directive/name=] is "`script-src`", then
         set |source-list| to that [=directive=]'s [=directive/value=].
 
         Otherwise if |policy| contains a [=directive=] whose [=directive/name=] is
         "`default-src`", then set |source-list| to that directive's [=directive/value=].
 
-    3.  If |source-list| is non-null, and does not contain a [=source
+    4.  If |source-list| is non-null, and does not contain a [=source
         expression=] which is an [=ASCII case-insensitive=] match for the
         string "<a grammar>`'unsafe-eval'`</a>", and does not contain a
         [=source expression=] which is an [=ASCII case-insensitive=] match
         for the string "<a grammar>`'wasm-unsafe-eval'`</a>", then:
 
-        1.  Let |violation| be the result of executing [[#create-violation-for-global]] on
-            |global|, |policy|, and "`script-src`".
+        1.  Let |violation| be null.
 
-        2.  Set |violation|'s [=violation/resource=] to "`wasm-eval`".
+        2.  If |request| is not null, then set |violation| to the result of
+            executing [[#create-violation-for-request]] on |request| and
+            |policy|.
 
-        3.  Execute [[#report-violation]] on |violation|.
+        3.  Otherwise:
 
-        4.  If |policy|'s [=content security policy object/disposition=] is "`enforce`", then set |result| to
+            1.  Set |violation| to the result of executing
+                [[#create-violation-for-global]] on |global|, |policy|, and
+                "`script-src`".
+
+            2.  Set |violation|'s [=violation/resource=] to "`wasm-eval`".
+
+        4.  Execute [[#report-violation]] on |violation|.
+
+        5.  If |policy|'s [=content security policy object/disposition=] is "`enforce`", then set |result| to
             "`Blocked`".
 
 4.  If |result| is "`Blocked`", throw a {{WebAssembly.CompileError}} exception.
+
+Note: |request| is always null when compiling bytes provided by JavaScript
+code; it is only supplied by HTML when instantiating an existing WebAssembly
+module that was fetched via module loading in the same realm (using the module
+script's fetch options) or in another same-origin realm (for example,
+transferred to a worker or worklet, with no nonce and not
+<a>"parser-inserted"</a>, so a policy containing
+"<a grammar>`'strict-dynamic'`</a>" allows it, as for dynamically imported
+modules). Its URL is the final post-redirect response URL from which the module
+was fetched, checked as a non-redirected request. Because module scripts are
+[=CORS-same-origin=] and HTML restricts |request| to same-origin senders, that URL
+is already observable to |realm|.
 
 </section>
 
@@ -2919,20 +2949,27 @@ Content-Type: application/reports+json
       and <a>`script-src-elem`</a> are not used when performing this check, instead
       `script-src` (or it's fallback directive) is always used.
 
-  5. The following WebAssembly execution sinks are gated on the
-     "`wasm-unsafe-eval`" or the "`unsafe-eval`" source expressions:
+  5. The following WebAssembly execution sinks, which compile bytes or
+     instantiate an existing module, are gated on the "`wasm-unsafe-eval`" or
+     the "`unsafe-eval`" source expressions:
 
      *    {{new WebAssembly.Module()}}
      *    {{WebAssembly.compile()}}
      *    {{WebAssembly.compileStreaming()}}
      *    {{WebAssembly.instantiate()}}
      *    {{WebAssembly.instantiateStreaming()}}
+     *    {{new WebAssembly.Instance()}}
 
      Note: the "`wasm-unsafe-eval`" source expression is the more specific
      source expression. In particular, "`unsafe-eval`" permits both compilation
      (and instantiation) of WebAssembly and, for example, the use of the "`eval`" operation in
      JavaScript. The "`wasm-unsafe-eval`" source expression only permits
      WebAssembly and does not affect JavaScript.
+
+     Note: Instantiating a WebAssembly module that was loaded through the
+     module system in the same realm or another same-origin realm whose policy
+     permits the module's source (see [[#can-compile-wasm-bytes]]) does not
+     require these source expressions.
 
   6.  Navigation to `javascript:` URLs MUST pass through [[#should-block-inline]]. Such navigations
       will only execute script if every policy allows inline script, as per #3 above.
